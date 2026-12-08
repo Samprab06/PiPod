@@ -1,0 +1,19 @@
+; PIO timing: RP2350 Sections 11.2.2 and 11.5.1, PDF pp. 795 and 815.
+; I2S timing: TI Section 6.3.13.1.3 and Figure 6-27, pp. 58-59.
+; Side-set bit 0 is WCLK. Side-set bit 1 is BCLK.
+; X=14 gives 16 bits per channel.
+
+.program i2s_stream
+.side_set 2
+.wrap_target
+left_stream:
+    out pins, 1         side 0 ; left bits 15 through 1
+    jmp x-- left_stream side 2
+    out pins, 1         side 1 ; left bit 0 while WCLK changes
+    set x, 14           side 3
+right_stream:
+    out pins, 1          side 1 ; right bits 15 through 1
+    jmp x-- right_stream side 3
+    out pins, 1          side 0 ; right bit 0 while WCLK changes
+    set x, 14            side 2
+.wrap
