@@ -1,6 +1,0 @@
-{
-  "name": "ui",
-  "build": {
-    "srcFilter": ["+<*.c>", "+<assets/ui_assets_build.c>"]
-  }
-}
