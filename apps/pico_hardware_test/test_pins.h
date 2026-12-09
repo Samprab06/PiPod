@@ -1,0 +1,13 @@
+#ifndef TEST_PINS_H
+#define TEST_PINS_H
+#define PIPOD_PIN_SD_MISO 8u
+#define PIPOD_PIN_SD_CS 9u
+#define PIPOD_PIN_SD_SCK 10u
+#define PIPOD_PIN_SD_MOSI 11u
+#define PIPOD_PIN_DAC_RST 15u
+#define PIPOD_PIN_DAC_SDA 16u
+#define PIPOD_PIN_DAC_SCL 17u
+#define PIPOD_PIN_DAC_I2S_DIN 18u
+#define PIPOD_PIN_DAC_I2S_WCLK 19u
+#define PIPOD_PIN_DAC_I2S_BCLK 20u
+#endif
