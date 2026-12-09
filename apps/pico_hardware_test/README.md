@@ -1,6 +1,6 @@
 # RP2040 Pico combined hardware test
 
-Flash `dist/pico_hardware_test.uf2` onto the original Raspberry Pi Pico by
+Flash `dist/pico_hardware_test_spi75.uf2` onto the original Raspberry Pi Pico by
 holding BOOTSEL while connecting USB, then copying the UF2 onto RPI-RP2.
 The firmware boots automatically. USB serial at 115200 provides details.
 
@@ -43,10 +43,22 @@ USB commands are `s` for silence, `t` for tone, `l`, `r`, `b` for left/right/bot
 `+` and `-` for volume, and `h` for help. Tone starts at volume 50/100. Reboot
 after changing wiring or inserting a card. The SD test runs before audio starts.
 
-The display requests 10 MHz and the card driver starts slowly before selecting
-its normal running clock, with slower mount retries. CPU clock is SDK default.
-Compilation validates the RP2040 target. Physical operation requires testing
-on the assembled board.
+The CPU and peripheral clocks are set to 150 MHz. The display initializes at
+10 MHz, then requests 75 MHz for all dashboard writes, matching the full
+firmware's fastest setting. SCK, MOSI, CS and DC use 12 mA drive and fast slew.
+The actual SPI clock is reported over USB and at the bottom of the dashboard.
+USB commands `1`, `2` and `0` select 75 MHz, 37.5 MHz and 10 MHz respectively.
+Allow the dashboard to refresh after switching. Header/color bars remain as
+drawn at startup. The card driver still requests 25 MHz after slow initialization
+and retains its slower mount retries. Its actual speed is displayed separately.
+The I2S divider is calculated after the clock change, preserving the requested
+48 kHz audio rate. The earlier `dist/pico_hardware_test.uf2` contains the
+conservative-clock test from commit `ad3cc3e`.
+
+These CPU and display clocks are overclocks. Visual corruption, USB behavior,
+touch input, audio and SD reads must be checked on the assembled board.
+Compilation validates the RP2040 target and the clock configuration request.
+The write-only display connection cannot automatically verify received pixels.
 
 ## Build
 

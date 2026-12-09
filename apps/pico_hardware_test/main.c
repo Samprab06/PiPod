@@ -35,6 +35,7 @@ static void print_help(void) {
     puts("DAC I2C0 SDA GP16/pin21 SCL GP17/pin22 RESET GP15/pin20");
     puts("I2S DIN GP18/pin24 LRCLK GP19/pin25 BCLK GP20/pin26");
     puts("Commands: t=tone on, s=silence, l=left, r=right, b=both, +/-=volume, h=help");
+    puts("Display SPI: 1=75MHz, 2=37.5MHz, 0=10MHz. Actual clock appears in status.");
     puts("Tone is 1 kHz, one second on / two seconds off. Starts at volume 50/100.");
     puts("LED slow blink=touch, DAC and SD read checks passed; fast blink=check status.");
     puts("I2C success checks control wiring. Hear the tone to check I2S and analog output.");
@@ -161,6 +162,9 @@ static void print_touch(uint16_t mask) {
 }
 
 static void print_status(void) {
+    printf("[STATUS] LCD SPI=%lu Hz, clk_sys=%lu Hz, clk_peri=%lu Hz\n",
+           (unsigned long)test_display_clock(), (unsigned long)clock_get_hz(clk_sys),
+           (unsigned long)clock_get_hz(clk_peri));
     printf("[STATUS] %s\n", sd_message);
     printf("[STATUS] MPR121=%s address=0x%02X error=%d IRQ=%s mask=0x%03X irq_low_samples=%lu\n",
            touch_ready && input_mpr121_present() ? "READY" : "FAIL",
@@ -211,7 +215,9 @@ static void update_display(unsigned row) {
         break;
     case 10: snprintf(text, sizeof text, "USB: s mute, t tone, l/r/b channels"); break;
     default:
-        snprintf(text, sizeof text, "Uptime %lus   SD + LCD on separate SPI",
+        snprintf(text, sizeof text, "LCD %lu.%lu MHz   uptime %lus",
+                 (unsigned long)(test_display_clock()/1000000),
+                 (unsigned long)((test_display_clock()%1000000)/100000),
                  (unsigned long)(time_us_64()/1000000));
         break;
     }
@@ -220,6 +226,16 @@ static void update_display(unsigned row) {
 
 static void handle_command(int key) {
     switch (key) {
+    case '1':
+    case '2':
+    case '0': {
+        uint32_t requested = 75000000;
+        if (key == '2') requested = 37500000;
+        if (key == '0') requested = 10000000;
+        printf("[LCD] requested %lu Hz, actual %lu Hz\n", (unsigned long)requested,
+               (unsigned long)test_display_set_clock(requested));
+        return;
+    }
     case 't': tone_enabled = true; break;
     case 's': tone_enabled = false; break;
     case 'l': channels = 1; break;
@@ -236,6 +252,11 @@ static void handle_command(int key) {
 }
 
 int main(void) {
+    /* PL022 reaches 75 MHz with a 150 MHz peripheral clock and divisor two.
+     * Keep USB on PLL_USB and configure all peripheral drivers afterwards. */
+    set_sys_clock_khz(150000, true);
+    clock_configure(clk_peri, 0, CLOCKS_CLK_PERI_CTRL_AUXSRC_VALUE_CLK_SYS,
+                    clock_get_hz(clk_sys), clock_get_hz(clk_sys));
     stdio_init_all();
     gpio_init(PICO_DEFAULT_LED_PIN);
     gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);

@@ -1,5 +1,6 @@
 #include "test_display.h"
 #include <string.h>
+#include <stdio.h>
 #include "pico/stdlib.h"
 #include "hardware/spi.h"
 #include "gfx.h"
@@ -9,6 +10,15 @@ enum { LCD_SCK=2, LCD_MOSI=3, LCD_DC=4, LCD_RESET=5, LCD_CS=14,
        WIDTH=320, HEIGHT=240, LINE_HEIGHT=20 };
 static uint16_t pixels[WIDTH * LINE_HEIGHT];
 static uint8_t wire_pixels[WIDTH * LINE_HEIGHT * 2];
+
+uint32_t test_display_set_clock(uint32_t requested_hz) {
+    while (spi_is_busy(spi0)) tight_loop_contents();
+    return spi_set_baudrate(spi0, requested_hz);
+}
+
+uint32_t test_display_clock(void) {
+    return spi_get_baudrate(spi0);
+}
 
 static void command(uint8_t cmd, const uint8_t *data, size_t size) {
     gpio_put(LCD_CS, 0);
@@ -34,13 +44,18 @@ static void send_line(unsigned y) {
 }
 
 void test_display_init(void) {
-    spi_init(spi0, 10000000); /* Diagnostic runs at a conservative clock. */
+    spi_init(spi0, 10000000); /* Initialize the controller before raising SCK. */
     spi_set_format(spi0, 8, SPI_CPOL_0, SPI_CPHA_0, SPI_MSB_FIRST);
     gpio_set_function(LCD_SCK, GPIO_FUNC_SPI);
     gpio_set_function(LCD_MOSI, GPIO_FUNC_SPI);
     const unsigned outputs[] = {LCD_DC, LCD_RESET, LCD_CS};
     for (unsigned i=0; i<3; ++i) {
         gpio_init(outputs[i]); gpio_set_dir(outputs[i], GPIO_OUT); gpio_put(outputs[i], 1);
+    }
+    const unsigned fast_pins[] = {LCD_SCK, LCD_MOSI, LCD_CS, LCD_DC};
+    for (unsigned i=0; i<sizeof fast_pins/sizeof fast_pins[0]; ++i) {
+        gpio_set_drive_strength(fast_pins[i], GPIO_DRIVE_STRENGTH_12MA);
+        gpio_set_slew_rate(fast_pins[i], GPIO_SLEW_RATE_FAST);
     }
     gpio_put(LCD_RESET, 0); sleep_ms(20);
     gpio_put(LCD_RESET, 1); sleep_ms(120);
@@ -60,6 +75,8 @@ void test_display_init(void) {
         command(setup[i].cmd, setup[i].data, setup[i].size);
     command(0x11, NULL, 0); sleep_ms(120);
     command(0x29, NULL, 0); sleep_ms(20);
+    uint32_t actual_hz = test_display_set_clock(75000000);
+    printf("[LCD] requested 75000000 Hz, actual %lu Hz\n", (unsigned long)actual_hz);
     for (unsigned row=0; row<HEIGHT/LINE_HEIGHT; ++row) {
         memset(pixels, 0, sizeof pixels);
         if (row==1) {
