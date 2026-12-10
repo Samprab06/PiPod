@@ -15,6 +15,8 @@ typedef struct {
     uint8_t centre;                   /* 0xFF disables the centre */
     input_clickwheel_button_t function[12];
     uint16_t threshold, ticks_per_rev, hysteresis_deg10, move_deg10;
+    uint16_t swipe_left_mask, swipe_right_mask; /* 0 disables cross-centre swipes */
+    bool keep_menu_on_adjacent_pads;   /* retain a Menu tap across Menu electrodes */
     uint32_t tap_ms, hold_ms, release_grace_ms;
 } input_clickwheel_config_t;
 typedef void (*input_clickwheel_wheel_cb)(int16_t ticks, void *user);
@@ -29,6 +31,9 @@ typedef struct {
     input_wheel_state_t quantizer;
     uint32_t start_ms, first_missing_ms;
     input_clickwheel_button_t candidate;
+    input_clickwheel_button_t swipe_origin;
+    uint32_t swipe_started_ms;
+    bool swipe_finished;
     bool active, scrolling, held, centre_down, ring_missing;
 } input_clickwheel_t;
 void input_clickwheel_default_config(input_clickwheel_config_t *config);

@@ -98,7 +98,13 @@ static gfx_rect_t content_rect(void) {
 static uint32_t menu_row_count(const ui_np_t *np, const ui_screen_t *s) {
     switch (s->kind) {
     case UI_SCR_MAIN:
+#if UI_ENABLE_GAMES
+        return np->has_track ? 4u : 3u;
+    case UI_SCR_GAMES:
+        return 1;
+#else
         return np->has_track ? 3u : 2u;
+#endif
     case UI_SCR_MUSIC:
         return (uint32_t)(sizeof s_music_rows / sizeof s_music_rows[0]);
     case UI_SCR_LIST:
@@ -130,8 +136,19 @@ static void menu_row_view(const ui_np_t *np, const ui_screen_t *s, uint32_t idx,
             out->flags = UI_ROW_CHEVRON;
         } else if ((np->has_track && idx == 2u) || (!np->has_track && idx == 1u)) {
             out->title = "Shuffle Songs";
+#if UI_ENABLE_GAMES
+        } else {
+            out->title = "Games";
+            out->flags = UI_ROW_CHEVRON;
+#endif
         }
         break;
+#if UI_ENABLE_GAMES
+    case UI_SCR_GAMES:
+        out->title = "Brick Breaker";
+        out->flags = UI_ROW_CHEVRON;
+        break;
+#endif
 
     case UI_SCR_MUSIC:
         if (idx < (uint32_t)(sizeof s_music_rows / sizeof s_music_rows[0])) {
@@ -310,8 +327,18 @@ void ui_menu_activate(const ui_np_t *np, ui_screen_t *s) {
             ui_nav_push_now_playing();
         } else if (idx == (np->has_track ? 2u : 1u)) {
             ui_shared_post_simple(UI_CMD_SHUFFLE_ALL, 0);
+#if UI_ENABLE_GAMES
+        } else {
+            (void)ui_nav_push(UI_SCR_GAMES);
+#endif
         }
         break;
+#if UI_ENABLE_GAMES
+    case UI_SCR_GAMES:
+        ui_brickbreaker_reset();
+        (void)ui_nav_push(UI_SCR_BRICKBREAKER);
+        break;
+#endif
 
     case UI_SCR_MUSIC:
         switch (idx) {
@@ -474,6 +501,10 @@ const char *ui_screen_title(const ui_np_t *np, const ui_screen_t *s) {
         return "PiPod";
     case UI_SCR_MUSIC:
         return "Music";
+#if UI_ENABLE_GAMES
+    case UI_SCR_GAMES: return "Games";
+    case UI_SCR_BRICKBREAKER: return "Brick Breaker";
+#endif
     case UI_SCR_NOW_PLAYING:
         return "Now Playing";
     case UI_SCR_LIST:

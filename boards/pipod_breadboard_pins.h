@@ -20,15 +20,17 @@
 #define PIPOD_MPR121_TOUCH_THRESHOLD 20u
 #define PIPOD_MPR121_RELEASE_THRESHOLD 12u
 
-/* DFR0129 wheel, pads 0 through 7 clockwise from the top on this breadboard.
+/* DFR0129 wheel, clockwise from the top: pads 6, 7, 0, 1, 2, 3, 4, 5.
  * The cable is reversed: channel = 11 - pad.
  * One mapping table: X(channel, tap function). Cable pin 8/ELE3 is the
- * centre input. The player resolves the centre and bottom taps by screen. */
+ * centre input. The assembled wheel's top touch peaks on ELE4 and the
+ * bottom touch straddles ELE9 and ELE10. Keep their angular positions for
+ * scrolling and accept either electrode as the corresponding tap. */
 #define PIPOD_DFROBOT_RING(X) \
-    X(11, CLICKWHEEL_MENU) X(10, CLICKWHEEL_NONE) \
-    X(9, CLICKWHEEL_NEXT) X(8, CLICKWHEEL_NONE) \
-    X(7, CLICKWHEEL_PLAY_PAUSE) X(6, CLICKWHEEL_NONE) \
-    X(5, CLICKWHEEL_PREV) X(4, CLICKWHEEL_NONE)
+    X(5, CLICKWHEEL_MENU) X(4, CLICKWHEEL_MENU) \
+    X(11, CLICKWHEEL_NEXT) X(10, CLICKWHEEL_PLAY_PAUSE) \
+    X(9, CLICKWHEEL_PLAY_PAUSE) X(8, CLICKWHEEL_NONE) \
+    X(7, CLICKWHEEL_PREV) X(6, CLICKWHEEL_NONE)
 #define PIPOD_DFROBOT_CENTRE 3u
 #define PIPOD_DFROBOT_TICKS_PER_REV 10u
 

@@ -176,6 +176,15 @@ uint32_t storage_fs_size(const storage_fs_file_t *file) {
     return file != NULL && file->open ? file->size : 0u;
 }
 
+#if PIPOD_PICO_RECOVERY
+static FRESULT read_sectors(FIL *file, uint32_t offset, void *dst, UINT count, UINT *read) {
+    FRESULT result = f_tell(file) == offset ? FR_OK : f_lseek(file, offset);
+    if (result == FR_OK) result = f_read(file, dst, count, read);
+    if (result == FR_DISK_ERR || result == FR_NOT_READY) s_card_unavailable = true;
+    return result;
+}
+#endif
+
 int32_t storage_fs_read(storage_fs_file_t *file, uint32_t off, void *dst,
                         uint32_t len) {
     s_card_unavailable = false;
@@ -193,22 +202,40 @@ int32_t storage_fs_read(storage_fs_file_t *file, uint32_t off, void *dst,
     while (done < len) {
         const uint32_t pos = off + done;
         const uint32_t base = pos & ~(uint32_t)(STORAGE_FS_CACHE_SIZE - 1u);
+#if PIPOD_PICO_RECOVERY
+        /* FatFs can fetch consecutive sectors in one request. The window
+         * still handles the unaligned ends of typical WAV/MP3 reads. */
+        uint32_t direct_bytes = (len - done) & ~(uint32_t)(STORAGE_FS_CACHE_SIZE - 1u);
+        if (pos == base && direct_bytes >= 2 * STORAGE_FS_CACHE_SIZE) {
+            UINT bytes_read = 0;
+            if (read_sectors(&file->fil, pos, (uint8_t *)dst + done, direct_bytes, &bytes_read) != FR_OK)
+                return -1;
+            done += bytes_read;
+            if (bytes_read != direct_bytes) break;
+            continue;
+        }
+#endif
         if (!file->cache_valid || file->cache_off != base) {
             uint32_t want = file->size - base;
             if (want > STORAGE_FS_CACHE_SIZE) {
                 want = STORAGE_FS_CACHE_SIZE;
             }
+            file->cache_valid = false;
+            UINT br = 0;
+#if PIPOD_PICO_RECOVERY
+            if (read_sectors(&file->fil, base, file->cache, want, &br) != FR_OK) return -1;
+#else
             FRESULT fr = f_lseek(&file->fil, base);
             if (fr == FR_DISK_ERR || fr == FR_NOT_READY) s_card_unavailable = true;
             if (fr != FR_OK) {
                 return -1;
             }
-            UINT br = 0;
             fr = f_read(&file->fil, file->cache, want, &br);
             if (fr == FR_DISK_ERR || fr == FR_NOT_READY) s_card_unavailable = true;
             if (fr != FR_OK) {
                 return -1;
             }
+#endif
             file->cache_off = base;
             file->cache_len = (uint16_t)br;
             file->cache_valid = true;

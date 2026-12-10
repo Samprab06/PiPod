@@ -20,6 +20,9 @@
 #include "gfx_render.h"
 #include "ui.h"
 #include "ui_layout.h"
+#if UI_ENABLE_GAMES
+#include "ui_brickbreaker.h"
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -81,6 +84,10 @@ typedef enum {
     UI_SCR_MUSIC,      /**< Music sub-menu. */
     UI_SCR_LIST,       /**< Virtualised library list. */
     UI_SCR_NOW_PLAYING,/**< Now Playing screen. */
+#if UI_ENABLE_GAMES
+    UI_SCR_GAMES,
+    UI_SCR_BRICKBREAKER,
+#endif
 } ui_screen_kind_t;
 
 /** @brief One navigation stack level (docs/ui_spec.md: kind, parent, selection, scroll). */

@@ -24,6 +24,12 @@
 
 #include "hardware/clocks.h"
 #include "hardware/spi.h"
+#if PIPOD_PROTON_USB_DIAGNOSTICS
+#include "hardware/i2c.h"
+#endif
+#if PIPOD_PICO_CLOCK_TEST || (PIPOD_PROTON_NO_DAC && PIPOD_PROTON_USB_DIAGNOSTICS)
+#include "hardware/watchdog.h"
+#endif
 #include "pico/critical_section.h"
 #include "pico/multicore.h"
 #include "pico/stdlib.h"
@@ -37,6 +43,7 @@
 #include "media_library.h"
 #include "storage.h"
 #include "ui.h"
+#include "flash_layout.h"
 
 #include "i2s_out.h"
 #include "tlv320dac3100.h"
@@ -54,6 +61,55 @@
 #define POLL_INTERVAL_US 5000u /**< 200 Hz input poll cadence */
 #define REPORT_INTERVAL_US 5000000u
 #define FRAME_INTERVAL_US (1000000u / UI_TARGET_FPS)
+
+#if PIPOD_PICO_CLOCK_TEST
+/* Scratch registers 4–7 belong to the boot ROM. Consume our selection on
+ * boot so an ordinary power cycle returns to 150 MHz. */
+static const uint32_t clock_test_magic = 0x50495043u;
+static bool clock_test_fast;
+static bool wheel_trace;
+static uint32_t requested_lcd_hz;
+
+static void clock_test_init(void) {
+    const bool boost = watchdog_caused_reboot() && watchdog_hw->scratch[0] == clock_test_magic;
+    watchdog_hw->scratch[0] = 0;
+    clock_test_fast = boost && set_sys_clock_khz(180000, false);
+    if (!clock_test_fast) set_sys_clock_khz(150000, true);
+    /* Keep SPI and I2C clocks identical across both CPU settings. */
+    clock_configure_undivided(clk_peri, 0, CLOCKS_CLK_PERI_CTRL_AUXSRC_VALUE_CLKSRC_PLL_USB,
+                              clock_get_hz(clk_usb));
+}
+
+static void clock_test_toggle(void) {
+    watchdog_hw->scratch[0] = clock_test_fast ? 0 : clock_test_magic;
+    printf("[clock test] rebooting at %u MHz\n", clock_test_fast ? 150u : 180u);
+    stdio_flush();
+    watchdog_reboot(0, 0, 100);
+    for (;;) tight_loop_contents();
+}
+#endif
+
+#if PIPOD_PROTON_NO_DAC && PIPOD_PROTON_USB_DIAGNOSTICS
+static const uint32_t proton_spi_test_magic = 0x53504938u;
+static bool proton_spi_fast, proton_touch_trace;
+
+static void proton_spi_test_init(void) {
+    const bool requested = watchdog_caused_reboot() && watchdog_hw->scratch[0] == proton_spi_test_magic;
+    watchdog_hw->scratch[0] = 0;
+    if (!requested || !set_sys_clock_khz(160000, false)) return;
+    clock_configure_undivided(clk_peri, 0, CLOCKS_CLK_PERI_CTRL_AUXSRC_VALUE_CLK_SYS,
+                              clock_get_hz(clk_sys));
+    proton_spi_fast = true;
+}
+
+static void proton_spi_test_toggle(void) {
+    watchdog_hw->scratch[0] = proton_spi_fast ? 0 : proton_spi_test_magic;
+    printf("[LCD] rebooting at %u MHz SPI\n", proton_spi_fast ? 75u : 80u);
+    stdio_flush();
+    watchdog_reboot(0, 0, 100);
+    for (;;) tight_loop_contents();
+}
+#endif
 
 /** Snapshot of UI-core-only counters, copied to core 0 under a critical
  *  section. */
@@ -98,14 +154,28 @@ static const input_button_map_t k_breadboard_buttons[] = {
 };
 
 static input_clickwheel_t s_clickwheel;
+#if PIPOD_PICO_RECOVERY
+static uint16_t last_touch_mask, last_active_touch;
+static unsigned touch_changes, wheel_events, button_events;
+static uint32_t max_touch_poll_us;
+#endif
 static void clickwheel_ticks(int16_t ticks, void *user) {
     (void)user;
+#if PIPOD_PICO_RECOVERY
+    ++wheel_events;
+#endif
     (void)ui_post_wheel(ticks);
 }
 static void clickwheel_button(input_clickwheel_button_t button, bool down, void *user) {
     (void)user;
     static const ui_button_t map[] = {UI_BTN_COUNT, UI_BTN_MENU, UI_BTN_NEXT,
         UI_BTN_WHEEL_BOTTOM, UI_BTN_PREV, UI_BTN_WHEEL_CENTRE};
+#if PIPOD_PROTON_NO_DAC && PIPOD_PROTON_USB_DIAGNOSTICS
+    if (proton_touch_trace) printf("[wheel button] %u %s\n", (unsigned)button, down ? "down" : "up");
+#endif
+#if PIPOD_PICO_RECOVERY
+    if (down) ++button_events;
+#endif
     if ((unsigned)button < count_of(map)) (void)ui_post_button(map[button], down);
 }
 
@@ -121,27 +191,60 @@ static void init_mpr121(void) {
     cfg.poll_interval_us = 5000;
     input_clickwheel_config_t wheel;
     input_clickwheel_dfrobot_config(&wheel);
+#if PIPOD_PICO_RECOVERY
+    cfg.i2c_baud = 100000;
+#endif
+#if PIPOD_PICO_RECOVERY || PIPOD_PROTON_NO_DAC
+    wheel.tap_ms = wheel.hold_ms;
+#endif
+#if PIPOD_PROTON_NO_DAC
+    /* A stationary finger can briefly overlap an adjacent 45-degree sector. */
+    wheel.move_deg10 = 400;
+    /* Pad 4 is left and pad 0 is right in the current Proton orientation. */
+    wheel.swipe_left_mask = 1u << wheel.ring[6];
+    wheel.swipe_right_mask = 1u << wheel.ring[2];
+    /* A top tap can peak on either of the sectors next to pad 6. */
+    wheel.function[wheel.ring[7]] = CLICKWHEEL_MENU;
+    wheel.keep_menu_on_adjacent_pads = true;
+#endif
     input_clickwheel_init(&s_clickwheel, &wheel, clickwheel_ticks, clickwheel_button, NULL);
+#if PIPOD_PICO_RECOVERY
+    (void)input_mpr121_init(&cfg);
+#else
     if (!input_mpr121_init(&cfg)) {
         cfg.i2c_baud = 100000;
         (void)input_mpr121_init(&cfg);
     }
+#endif
     if (!input_mpr121_present()) {
+#if PIPOD_PICO_WHEEL_ONLY
+        printf("[input] WARNING: MPR121 not found/configured (I2C %d)\n",
+               input_mpr121_last_i2c_error());
+#else
         printf("[input] WARNING: MPR121 not found/configured (I2C %d); "
                "on-board buttons remain available\n",
                input_mpr121_last_i2c_error());
+#endif
     } else {
         printf("[input] MPR121 found at 0x%02X, %u kHz, touch %u/release %u\n",
                (unsigned)input_mpr121_found_address(), (unsigned)(cfg.i2c_baud / 1000),
                (unsigned)cfg.touch_threshold, (unsigned)cfg.release_threshold);
     }
-    printf("[input] DFRobot wheel, reversed cable; pad 0 MENU, pad 2 NEXT, pad 6 PREV\n");
-    printf("[input] menus: pad 8 SELECT, pad 4 PLAY/PAUSE; Now Playing: pad 8 PLAY/PAUSE, pad 4 SCRUB\n");
-    printf("[input] tap <=350 ms; hold down at 500 ms; move >25 deg scroll; %u ticks/rev\n",
-           (unsigned)wheel.ticks_per_rev);
+    printf("[input] DFRobot wheel, reversed cable; pad %u MENU, pad %u NEXT, pad %u PREV\n",
+           11u - wheel.ring[0], 11u - wheel.ring[2], 11u - wheel.ring[6]);
+#if PIPOD_PICO_WHEEL_ONLY || PIPOD_PROTON_NO_DAC
+    printf("[input] bottom: SELECT in menus, SCRUB in Now Playing; hold bottom to pause/resume\n");
+#else
+    printf("[input] menus: centre SELECT, bottom PLAY/PAUSE; Now Playing: centre PLAY/PAUSE, bottom SCRUB\n");
+#endif
+    printf("[input] tap <=%u ms; hold starts at %u ms; %u ticks/rev\n",
+           (unsigned)wheel.tap_ms, (unsigned)wheel.hold_ms, (unsigned)wheel.ticks_per_rev);
 }
 
 static void poll_mpr121(void) {
+#if PIPOD_PICO_RECOVERY
+    const uint32_t start = time_us_32();
+#endif
     input_mpr121_poll();
     const uint16_t mask = input_mpr121_present() ? input_mpr121_touched_mask() : 0;
 #if PIPOD_TOUCH_DEBUG
@@ -155,11 +258,36 @@ static void poll_mpr121(void) {
         printf("}\n"); previous = mask;
     }
 #endif
+#if PIPOD_PICO_RECOVERY
+    if (mask != last_touch_mask) {
+        last_touch_mask = mask;
+        if (mask) last_active_touch = mask;
+        ++touch_changes;
+    }
+    input_clickwheel_feed(&s_clickwheel, NULL, mask, (uint32_t)(time_us_64() / 1000u));
+    const uint32_t elapsed = time_us_32() - start;
+    if (elapsed > max_touch_poll_us) max_touch_poll_us = elapsed;
+#else
     uint16_t delta[12];
     if (mask && !input_mpr121_read_deltas(delta)) return;
     input_clickwheel_feed(&s_clickwheel, mask ? delta : NULL, mask,
                           (uint32_t)(time_us_64() / 1000u));
+#endif
 }
+
+#if PIPOD_PICO_CLOCK_TEST || PIPOD_PROTON_USB_DIAGNOSTICS
+static void print_wheel_trace(void) {
+    uint16_t delta[INPUT_MPR121_ELECTRODES];
+    if (!input_mpr121_read_deltas(delta)) {
+        printf("[wheel raw] unavailable, I2C %d\n", input_mpr121_last_i2c_error());
+        return;
+    }
+    printf("[wheel raw] mask 0x%03X delta ELE11..0: %u %u %u %u %u %u %u %u | %u %u %u %u\n",
+           (unsigned)input_mpr121_touched_mask(),
+           delta[11], delta[10], delta[9], delta[8], delta[7], delta[6], delta[5], delta[4],
+           delta[3], delta[2], delta[1], delta[0]);
+}
+#endif
 
 /* --- core 1: display + UI ---------------------------------------------- */
 
@@ -197,6 +325,16 @@ static void ui_core_entry(void) {
 
     for (;;) {
         const absolute_time_t frame_start = get_absolute_time();
+#if PIPOD_PICO_CLOCK_TEST
+        critical_section_enter_blocking(&g_perf_cs);
+        const uint32_t lcd_hz = requested_lcd_hz;
+        requested_lcd_hz = 0;
+        critical_section_exit(&g_perf_cs);
+        if (lcd_hz) {
+            const uint32_t actual = display_set_spi_clock(lcd_hz);
+            printf("[LCD] SPI %lu Hz\n", (unsigned long)actual);
+        }
+#endif
         ui_task();
         sleep_until(delayed_by_us(frame_start, FRAME_INTERVAL_US));
 
@@ -354,14 +492,14 @@ static void init_media_library(void) {
             report_library("SD card", scan_ms);
             return;
         }
-        printf("[media] SD card: no usable tracks (%u files, %u skipped), "
-               "trying the flash media pack\n",
+        printf("[media] SD card: no usable tracks (%u files, %u skipped)\n",
                (unsigned)st->files, (unsigned)st->skipped);
     } else {
-        printf("[sd] no card / mount failed (SPI1 MISO GP28 CS GP29 SCK GP30 "
-               "MOSI GP31), trying the flash media pack\n");
+        printf("[sd] no card / mount failed (SPI1 MISO GP%u CS GP%u SCK GP%u MOSI GP%u)\n",
+               PIPOD_PIN_SD_MISO, PIPOD_PIN_SD_CS, PIPOD_PIN_SD_SCK, PIPOD_PIN_SD_MOSI);
     }
 
+#if !PIPOD_PICO_SD_ONLY
     const absolute_time_t t0 = get_absolute_time();
     const bool scanned = media_library_scan(&g_media_lib, scan_report);
     const uint32_t scan_ms =
@@ -388,19 +526,35 @@ static void init_media_library(void) {
                "using an EMPTY library\n",
                (unsigned)st->files, (unsigned)st->skipped);
     }
+#else
+    g_library = &empty_library;
+    g_media_active = false;
+    printf("[media] no usable SD music; using an EMPTY library\n");
+#endif
 }
 
 /* --- boot banner -------------------------------------------------------- */
 
 static void print_banner(void) {
+#if PIPOD_PICO_SD_ONLY
+    printf("\n=== PiPod: Raspberry Pi Pico RP2040 / SD music ===\n");
+#if PIPOD_PICO_RECOVERY
+    puts("[build] Pico playback diagnostics: USB t toggles a built-in 1 kHz tone");
+#endif
+#else
     printf("\n=== PiPod: music player UI on the Purdue Proton (RP2350B) ===\n");
+#endif
     printf("firmware: %s  %ux%u landscape\n", display_name(), (unsigned)display_width(),
            (unsigned)display_height());
     printf("clk_sys: %lu Hz\n", (unsigned long)clock_get_hz(clk_sys));
     printf("core 0: input + WAV/MP3 audio; core 1: display + UI\n");
+#if PIPOD_PICO_SD_ONLY
+    printf("USB serial diagnostics; wheel-only controls\n");
+#else
     printf("uart0: GP0 TX / GP1 RX, 115200 8N1 (debug probe)\n");
     printf("buttons (active high): GP%u select, GP%u menu\n",
            PIPOD_PIN_BTN_ONBOARD_SELECT, PIPOD_PIN_BTN_ONBOARD_MENU);
+#endif
     printf("display: CS GP%u SCK GP%u MOSI GP%u DC GP%u RST GP%u "
            "(BL tied to 3V3, no MISO)\n", PIPOD_PIN_DISPLAY_CS,
            PIPOD_PIN_DISPLAY_SCK, PIPOD_PIN_DISPLAY_MOSI,
@@ -412,8 +566,12 @@ static void print_banner(void) {
 /* --- input setup -------------------------------------------------------- */
 
 static void init_buttons(void) {
+#if !PIPOD_PICO_WHEEL_ONLY
     input_buttons_init(k_breadboard_buttons,
                        sizeof(k_breadboard_buttons) / sizeof(k_breadboard_buttons[0]), 5);
+#else
+    (void)k_breadboard_buttons;
+#endif
 }
 
 /* --- main --------------------------------------------------------------- */
@@ -441,6 +599,15 @@ static void show_boot(const char *status) {
 }
 
 int main(void) {
+#if PIPOD_PICO_CLOCK_TEST
+    clock_test_init();
+#elif PIPOD_PROTON_NO_DAC && PIPOD_PROTON_USB_DIAGNOSTICS
+    proton_spi_test_init();
+#elif PIPOD_PICO_SD_ONLY
+    set_sys_clock_khz(150000, true);
+    clock_configure(clk_peri, 0, CLOCKS_CLK_PERI_CTRL_AUXSRC_VALUE_CLK_SYS,
+                    clock_get_hz(clk_sys), clock_get_hz(clk_sys));
+#endif
     stdio_init_all();
     sleep_ms(100);
 
@@ -463,7 +630,16 @@ int main(void) {
 #endif
     const bool display_ok = display_init(&dcfg);
     if (display_ok) {
+#if PIPOD_PROTON_NO_DAC
+        display_set_rotation(DISPLAY_LANDSCAPE_FLIPPED);
+#endif
+#if PIPOD_PROTON_NO_DAC && PIPOD_PROTON_USB_DIAGNOSTICS
+        if (proton_spi_fast) display_set_spi_clock(80000000u);
+#endif
         gfx_render_init();
+#if PIPOD_PICO_RECOVERY
+        gfx_direct_set_enabled(false);
+#endif
         show_boot("Starting up");
     }
     display_selftest_t st = {0};
@@ -487,7 +663,11 @@ int main(void) {
 
     init_buttons();
     init_mpr121();
+#if PIPOD_PICO_WHEEL_ONLY
+    printf("[input] eight-sector wheel controls armed\n");
+#else
     printf("[input] buttons armed\n");
+#endif
 
     /* Try the card and then the pack. Scan before core 1 starts so the
      * library can write its flash cache safely. */
@@ -496,17 +676,22 @@ int main(void) {
     /* Read the independent hardware dividers after SD mounting/fallback.
      * A missing card can leave SPI1 at its low initialisation clock. */
     printf("[clocks] spi_get_baudrate: SPI0 display %lu Hz; SPI1 SD %lu Hz "
-           "(target 25000000; mount fallback allowed)\n",
+           "(SD target %lu Hz; mount fallback allowed)\n",
            (unsigned long)spi_get_baudrate(spi0),
-           (unsigned long)spi_get_baudrate(spi1));
+           (unsigned long)spi_get_baudrate(spi1), (unsigned long)STORAGE_SD_SPI_HZ);
     player_set_library(g_library, g_media_active ? &g_media_lib : NULL);
 
     if (display_ok) show_boot("Starting audio");
     const bool i2s_ok = i2s_out_init(); /* supply BCLK before enabling DAC PLL */
+#if PIPOD_PROTON_NO_DAC
+    const bool dac_ok = true; /* No external codec is required in this build. */
+    printf("[audio] I2S %s; external DAC disabled\n", i2s_ok ? "ready" : "failed");
+#else
     const bool dac_ok = tlv_init();
     audio_output_init();
     printf("[audio] I2S %s; TLV320DAC3100 %s (0x18, BCLK PLL, 32-bit slots)\n",
            i2s_ok ? "ready" : "failed", dac_ok ? "ready" : "failed");
+#endif
 
     multicore_launch_core1(ui_core_entry);
 
@@ -540,18 +725,96 @@ int main(void) {
             next_poll = delayed_by_us(sample_start, POLL_INTERVAL_US);
         }
         player_update();
+#if PIPOD_PICO_RECOVERY
+        const int key = getchar_timeout_us(0);
+        if (key == 't') player_toggle_test_tone();
+#if PIPOD_PICO_CLOCK_TEST
+        if (key == 'o') clock_test_toggle();
+        if (key == 'p') player_test_first_track();
+        if (key == 'w') player_test_pcm();
+        if (key == 'q') player_test_stop();
+        if (key == 'v') player_print_status();
+        if (key >= '0' && key <= '2') {
+            static const uint32_t lcd_hz[] = {8000000, 12000000, 24000000};
+            critical_section_enter_blocking(&g_perf_cs);
+            requested_lcd_hz = lcd_hz[key - '0'];
+            critical_section_exit(&g_perf_cs);
+        }
+        if (key == 'x') {
+            wheel_trace = !wheel_trace;
+            printf("[wheel raw] %s\n", wheel_trace ? "on" : "off");
+        }
+        static absolute_time_t next_wheel_trace;
+        if (wheel_trace && time_reached(next_wheel_trace)) {
+            print_wheel_trace();
+            next_wheel_trace = make_timeout_time_ms(100);
+        }
+        if (key == 'h') {
+            printf("[clock test] CPU %lu Hz, LCD %lu Hz, SD %lu Hz. o=switch CPU, t=tone, p=first track, w=next WAV, v=status, q=stop\n",
+                   (unsigned long)clock_get_hz(clk_sys), (unsigned long)spi_get_baudrate(spi0),
+                   (unsigned long)spi_get_baudrate(spi1));
+            puts("[clock test] 0=LCD 8 MHz, 1=LCD 12 MHz, 2=LCD 24 MHz, x=raw wheel trace");
+        }
+#endif
+#endif
+#if PIPOD_PROTON_USB_DIAGNOSTICS
+        const int diagnostic_key = getchar_timeout_us(0);
+#if !PIPOD_PROTON_NO_DAC
+        if (diagnostic_key == 'd') {
+            printf("[dac] boot init %s\n", dac_ok ? "PASS" : "FAIL");
+            tlv_print_i2c_probe();
+        }
+#endif
+        if (diagnostic_key == 'm') {
+            printf("[mpr121] init %s address 0x%02X I2C %d\n",
+                   input_mpr121_present() ? "PASS" : "FAIL",
+                   (unsigned)input_mpr121_found_address(), input_mpr121_last_i2c_error());
+            print_wheel_trace();
+        }
+#if !PIPOD_PROTON_NO_DAC
+        if (diagnostic_key == 'i') {
+            const uint8_t status_reg = 0x00;
+            uint8_t status[2] = {0};
+            const int index = i2c_write_timeout_us(i2c0, 0x5A, &status_reg, 1, true, 3000);
+            const int count = index == 1 ?
+                i2c_read_timeout_us(i2c0, 0x5A, status, sizeof status, false, 3000) : 0;
+            printf("[I2C0] MPR121 0x5A index %d read %d status 0x%02X%02X\n",
+                   index, count, (unsigned)status[1], (unsigned)status[0]);
+        }
+#endif
+        if (diagnostic_key == 'p') player_test_first_track();
+        if (diagnostic_key == 'v') player_print_status();
+#if PIPOD_PROTON_NO_DAC
+        if (diagnostic_key == 'o') proton_spi_test_toggle();
+        if (diagnostic_key == 'h') {
+            printf("[clocks] CPU %lu Hz; LCD SPI %lu Hz; SD SPI %lu Hz\n",
+                   (unsigned long)clock_get_hz(clk_sys), (unsigned long)display_get_spi_clock(),
+                   (unsigned long)spi_get_baudrate(spi1));
+        }
+        if (diagnostic_key == 'x') proton_touch_trace = !proton_touch_trace;
+        static absolute_time_t next_touch_trace;
+        if (proton_touch_trace && time_reached(next_touch_trace)) {
+            print_wheel_trace();
+            next_touch_trace = make_timeout_time_ms(200);
+        }
+#endif
+#endif
 
         const absolute_time_t now = get_absolute_time();
         if (absolute_time_diff_us(last_report, now) >= (int64_t)REPORT_INTERVAL_US) {
             last_report = now;
             print_perf_report();
             player_report_pending = true;
-        } else if (player_report_pending && i2s_out_free_frames() == 0) {
+        } else if (player_report_pending && (i2s_out_free_frames() == 0 ||
+                   absolute_time_diff_us(last_report, now) > 100000)) {
             player_print_status();
             player_report_pending = false;
-        } else if (player_report_pending && absolute_time_diff_us(last_report, now) > 100000) {
-            player_print_status(); /* paused/stopped, no full queue expected */
-            player_report_pending = false;
+#if PIPOD_PICO_RECOVERY
+            printf("[wheel] mask 0x%03X last active 0x%03X changes %u scroll %u buttons %u poll max %lu us I2C %d\n",
+                   (unsigned)last_touch_mask, (unsigned)last_active_touch, touch_changes, wheel_events, button_events,
+                   (unsigned long)max_touch_poll_us, input_mpr121_last_i2c_error());
+            max_touch_poll_us = 0;
+#endif
         }
 
         sleep_us(200); /* audio producer runs faster than the 200Hz input poll */

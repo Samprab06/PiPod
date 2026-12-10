@@ -50,10 +50,20 @@ target_link_libraries(pipod
 
 pipod_display_select(pipod ILI9341)
 pipod_apply_pin_header(pipod)
+option(PIPOD_PROTON_NO_DAC "Build the Proton player for testing without the DAC" OFF)
+if(PIPOD_PROTON_NO_DAC)
+    target_compile_definitions(pipod PRIVATE PIPOD_PROTON_NO_DAC=1)
+    target_sources(pipod PRIVATE codec_disabled.c)
+    target_compile_definitions(ui PRIVATE UI_ENABLE_GAMES=1 PIPOD_WHEEL_BOTTOM_SELECT=1)
+endif()
 
-# stdio over UART0 (GP0 TX / GP1 RX), no USB CDC.
+# stdio over UART0 (GP0 TX / GP1 RX), with optional service access over USB.
+option(PIPOD_PROTON_USB_DIAGNOSTICS "Expose Proton DAC and playback diagnostics over USB" OFF)
+if(PIPOD_PROTON_USB_DIAGNOSTICS)
+    target_compile_definitions(pipod PRIVATE PIPOD_PROTON_USB_DIAGNOSTICS=1)
+endif()
 pico_enable_stdio_uart(pipod 1)
-pico_enable_stdio_usb(pipod 0)
+pico_enable_stdio_usb(pipod ${PIPOD_PROTON_USB_DIAGNOSTICS})
 
 pico_add_extra_outputs(pipod)
 

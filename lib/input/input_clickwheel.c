@@ -2,7 +2,11 @@
 #include <math.h>
 #include <stddef.h>
 #include <string.h>
+#ifdef PIPOD_PINS_HEADER
+#include PIPOD_PINS_HEADER
+#else
 #include "../../boards/pipod_breadboard_pins.h"
+#endif
 
 static int32_t difference(int32_t a, int32_t b) {
     int32_t d = a - b;
@@ -39,7 +43,7 @@ void input_clickwheel_dfrobot_config(input_clickwheel_config_t *c) {
     PIPOD_DFROBOT_RING(RING_FN)
 #undef RING_FN
     c->centre = PIPOD_DFROBOT_CENTRE;
-    c->function[c->centre] = CLICKWHEEL_SELECT;
+    if (c->centre < 12u) c->function[c->centre] = CLICKWHEEL_SELECT;
     c->ticks_per_rev = PIPOD_DFROBOT_TICKS_PER_REV;
     c->release_grace_ms = 25; /* bridge brief gaps between the eight pads */
 }
@@ -62,15 +66,54 @@ void input_clickwheel_init(input_clickwheel_t *w,
 static void button(input_clickwheel_t *w, input_clickwheel_button_t b, bool down) {
     if (b != CLICKWHEEL_NONE && w->button_cb) w->button_cb(b, down, w->user);
 }
+static bool swipe_side(input_clickwheel_button_t action) {
+    return action == CLICKWHEEL_NEXT || action == CLICKWHEEL_PREV;
+}
+
+static bool consume_centre_swipe(input_clickwheel_t *w, uint16_t mask,
+                                 bool centre, uint32_t now) {
+    const input_clickwheel_config_t *c = &w->config;
+    if (!c->swipe_left_mask || !c->swipe_right_mask) return false;
+    const uint32_t swipe_ms = 450;
+    const uint16_t sides = c->swipe_left_mask | c->swipe_right_mask;
+    if (w->swipe_finished) {
+        if (!centre && !(mask & sides)) w->swipe_finished = false;
+        return true;
+    }
+    if (w->swipe_origin == CLICKWHEEL_NONE) {
+        if (!centre || w->centre_down || !w->active || w->scrolling || w->held ||
+            now - w->start_ms >= swipe_ms ||
+            !swipe_side(w->candidate))
+            return false;
+        w->swipe_origin = w->candidate;
+        w->swipe_started_ms = w->start_ms;
+    }
+    const bool from_right = w->swipe_origin == CLICKWHEEL_NEXT;
+    const uint16_t origin = from_right ? c->swipe_right_mask : c->swipe_left_mask;
+    const uint16_t destination = from_right ? c->swipe_left_mask : c->swipe_right_mask;
+    if (now - w->swipe_started_ms >= swipe_ms) {
+        w->swipe_finished = centre || (mask & sides);
+        w->swipe_origin = CLICKWHEEL_NONE;
+    } else if ((mask & destination) && !(mask & origin)) {
+        const input_clickwheel_button_t action = from_right ? CLICKWHEEL_MENU : CLICKWHEEL_SELECT;
+        button(w, action, true);
+        button(w, action, false);
+        w->swipe_finished = true;
+        w->swipe_origin = CLICKWHEEL_NONE;
+    }
+    return true;
+}
+
 void input_clickwheel_feed(input_clickwheel_t *w, const uint16_t deltas[12],
                            uint16_t mask, uint32_t now) {
     const input_clickwheel_config_t *c = &w->config;
-    bool centre = c->centre < 12 && (mask & (1u << c->centre));
-    if (centre != w->centre_down) {
+    const bool centre = c->centre < 12 && (mask & (1u << c->centre));
+    const bool swipe = consume_centre_swipe(w, mask, centre, now);
+    if (!swipe && centre != w->centre_down) {
         button(w, c->function[c->centre], centre);
         w->centre_down = centre;
     }
-    if (centre) {
+    if (centre || swipe) {
         if (w->held) button(w, w->candidate, false);
         w->active = w->held = false;
         w->ring_missing = false;
@@ -81,28 +124,37 @@ void input_clickwheel_feed(input_clickwheel_t *w, const uint16_t deltas[12],
     float east = 0, north = 0;
     unsigned strongest = 12, strongest_sector = 0;
     uint16_t max_weight = 0;
+    uint16_t sectors = 0;
     for (unsigned k = 0; k < c->ring_count; ++k) {
         unsigned e = c->ring[k];
         if (e >= 12 || !(mask & (1u << e))) continue;
         uint16_t weight = deltas ? deltas[e] : 1;
         if (deltas && weight < c->threshold) continue;
-        float rad = (float)k * 6.28318530718f / c->ring_count;
-        east += weight * sinf(rad);
-        north += weight * cosf(rad);
+        if (deltas) {
+            float rad = (float)k * 6.28318530718f / c->ring_count;
+            east += weight * sinf(rad);
+            north += weight * cosf(rad);
+        } else {
+            sectors |= 1u << k;
+        }
         if (weight > max_weight) {
             max_weight = weight;
             strongest = e;
             strongest_sector = k;
         }
     }
-    bool touching = strongest < 12 && east * east + north * north > 0.0001f;
+    bool touching = strongest < 12 && (!deltas || east * east + north * north > 0.0001f);
     if (!touching) {
         if (w->active) {
             if (!w->ring_missing) {
                 w->first_missing_ms = now;
                 w->ring_missing = true;
             }
-            if (now - w->first_missing_ms < c->release_grace_ms) return;
+            uint32_t grace = c->release_grace_ms;
+            if (c->swipe_left_mask && c->swipe_right_mask && swipe_side(w->candidate) &&
+                !w->scrolling && !w->held && grace < 65u)
+                grace = 65u;
+            if (now - w->first_missing_ms < grace) return;
             if (w->held) button(w, w->candidate, false);
             else if (!w->scrolling && w->first_missing_ms - w->start_ms <= c->tap_ms) {
                 button(w, w->candidate, true);
@@ -114,6 +166,23 @@ void input_clickwheel_feed(input_clickwheel_t *w, const uint16_t deltas[12],
         w->angle_deg10 = -1;
         (void)input_wheel_feed_angle_to_state(&w->quantizer, 0, false);
         return;
+    }
+    if (!deltas) {
+        /* A finger spans adjacent electrodes. Ignore disconnected touches
+         * instead of averaging them into an unrelated wheel position. */
+        unsigned start = 0;
+        while (start < c->ring_count &&
+               (!(sectors & (1u << start)) ||
+                (sectors & (1u << ((start + c->ring_count - 1u) % c->ring_count)))))
+            ++start;
+        if (start == c->ring_count) return;
+        unsigned width = 0;
+        do {
+            sectors &= ~(1u << ((start + width) % c->ring_count));
+            ++width;
+        } while (sectors & (1u << ((start + width) % c->ring_count)));
+        if (sectors || width > 3) return;
+        w->angle_deg10 = ((2u * start + width - 1u) * 1800u / c->ring_count) % 3600u;
     }
     w->ring_missing = false;
     /* Once scrolling is confirmed, use the neighbouring deltas before the
@@ -134,8 +203,10 @@ void input_clickwheel_feed(input_clickwheel_t *w, const uint16_t deltas[12],
             north += weight * cosf(rad);
         }
     }
-    w->angle_deg10 = ((int32_t)lroundf(atan2f(east, north) *
-                      572.95779513f) + 3600) % 3600;
+    if (deltas) {
+        w->angle_deg10 = ((int32_t)lroundf(atan2f(east, north) *
+                          572.95779513f) + 3600) % 3600;
+    }
     if (!w->active) {
         w->active = true;
         w->start_ms = now;
@@ -150,7 +221,9 @@ void input_clickwheel_feed(input_clickwheel_t *w, const uint16_t deltas[12],
     if (w->held) return; /* committed hold cannot later turn into scroll */
     w->pending += input_wheel_feed_angle_to_state(&w->quantizer, w->angle_deg10, true);
     int32_t travel = difference(w->angle_deg10, w->start_angle);
-    if (travel > c->move_deg10 || travel < -(int32_t)c->move_deg10)
+    const bool inside_menu_pad = c->keep_menu_on_adjacent_pads &&
+        w->candidate == CLICKWHEEL_MENU && c->function[strongest] == CLICKWHEEL_MENU;
+    if (!inside_menu_pad && (travel > c->move_deg10 || travel < -(int32_t)c->move_deg10))
         w->scrolling = true;
     if (w->scrolling) {
         if (w->pending && w->wheel_cb) w->wheel_cb((int16_t)w->pending, w->user);

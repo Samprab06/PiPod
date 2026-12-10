@@ -65,6 +65,9 @@ static bool media_flash_execute(void (*cb)(void *)) {
 }
 
 bool media_flash_erase(uint32_t offset, uint32_t size) {
+#if PIPOD_PICO_SD_ONLY
+    if (offset < MEDIA_CACHE_OFFSET) return false;
+#endif
     if (size == 0u || (offset & (FLASH_SECTOR_SIZE - 1u)) != 0u ||
         (size & (FLASH_SECTOR_SIZE - 1u)) != 0u) {
         return false;
@@ -79,6 +82,9 @@ bool media_flash_erase(uint32_t offset, uint32_t size) {
 }
 
 bool media_flash_program(uint32_t offset, const void *data, uint32_t size) {
+#if PIPOD_PICO_SD_ONLY
+    if (offset < MEDIA_CACHE_OFFSET) return false;
+#endif
     if (data == NULL || size == 0u ||
         (offset & (FLASH_PAGE_SIZE - 1u)) != 0u ||
         (size & (FLASH_PAGE_SIZE - 1u)) != 0u) {

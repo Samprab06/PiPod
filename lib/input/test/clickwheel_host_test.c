@@ -90,7 +90,8 @@ int main(void) {
     input_clickwheel_dfrobot_config(&cfg);
     assert(cfg.ring_count == 8 && cfg.centre == 3);
     assert(cfg.ticks_per_rev == 10);
-    for (unsigned k = 0; k < cfg.ring_count; ++k) assert(cfg.ring[k] == 11 - k);
+    const uint8_t proton_ring[] = {5, 4, 11, 10, 9, 8, 7, 6};
+    assert(memcmp(cfg.ring, proton_ring, sizeof proton_ring) == 0);
     total = edges = 0;
     input_clickwheel_init(&w, &cfg, wheel, button, NULL);
     for (unsigned k = 0; k <= 16; ++k) pad(cfg.ring[k % 8], k * 20);
@@ -108,10 +109,10 @@ int main(void) {
     pad(12, 70);
     pad(12, 95);
     assert(!w.active && edges == 0);
-    const unsigned taps[] = {11, 5, 9, 7, 3, 4, 10, 8, 6};
+    const unsigned taps[] = {5, 7, 11, 9, 3, 4, 10, 8, 6};
     const input_clickwheel_button_t expected[] = {CLICKWHEEL_MENU, CLICKWHEEL_PREV,
         CLICKWHEEL_NEXT, CLICKWHEEL_PLAY_PAUSE, CLICKWHEEL_SELECT,
-        CLICKWHEEL_NONE, CLICKWHEEL_NONE, CLICKWHEEL_NONE, CLICKWHEEL_NONE};
+        CLICKWHEEL_MENU, CLICKWHEEL_PLAY_PAUSE, CLICKWHEEL_NONE, CLICKWHEEL_NONE};
     for (unsigned k = 0; k < sizeof(taps)/sizeof(taps[0]); ++k) {
         total = edges = 0;
         input_clickwheel_init(&w, &cfg, wheel, button, NULL);
@@ -122,9 +123,80 @@ int main(void) {
         if (edges) assert(last == expected[k] && !last_down);
         assert(total == 0);
     }
+    total = edges = 0;
+    input_clickwheel_init(&w, &cfg, wheel, button, NULL);
+    uint16_t top[12] = {[4] = 580, [6] = 85};
+    input_clickwheel_feed(&w, top, (1u << 4) | (1u << 6), 0);
+    pad(12, 100); pad(12, 125);
+    assert(total == 0 && edges == 2 && last == CLICKWHEEL_MENU);
+
+    total = edges = 0;
+    input_clickwheel_init(&w, &cfg, wheel, button, NULL);
+    uint16_t bottom[12] = {[9] = 680, [10] = 690};
+    input_clickwheel_feed(&w, bottom, (1u << 9) | (1u << 10), 0);
+    bottom[9] = 700;
+    input_clickwheel_feed(&w, bottom, (1u << 9) | (1u << 10), 50);
+    pad(12, 100); pad(12, 125);
+    assert(total == 0 && edges == 2 && last == CLICKWHEEL_PLAY_PAUSE);
+
+    cfg.swipe_left_mask = 1u << cfg.ring[6];
+    cfg.swipe_right_mask = 1u << cfg.ring[2];
+    total = edges = 0;
+    input_clickwheel_init(&w, &cfg, wheel, button, NULL);
+    pad(cfg.ring[2], 0); pad(cfg.centre, 40); pad(12, 80);
+    pad(cfg.ring[6], 120); pad(cfg.ring[6], 200); pad(12, 220);
+    assert(edges == 2 && last == CLICKWHEEL_MENU && !last_down && total == 0);
+
+    total = edges = 0;
+    input_clickwheel_init(&w, &cfg, wheel, button, NULL);
+    pad(cfg.ring[6], 0); pad(cfg.centre, 80); pad(cfg.ring[2], 160); pad(12, 170);
+    assert(edges == 2 && last == CLICKWHEEL_SELECT && !last_down && total == 0);
+
+    total = edges = 0;
+    input_clickwheel_init(&w, &cfg, wheel, button, NULL);
+    pad(cfg.ring[2], 0); pad(cfg.centre, 50); pad(12, 500);
+    assert(edges == 0 && total == 0);
+    pad(cfg.centre, 550); pad(12, 600);
+    assert(edges == 2 && last == CLICKWHEEL_SELECT && !last_down);
+
+    cfg.function[cfg.ring[7]] = CLICKWHEEL_MENU;
+    cfg.keep_menu_on_adjacent_pads = true;
+    total = edges = 0;
+    input_clickwheel_init(&w, &cfg, wheel, button, NULL);
+    pad(cfg.ring[7], 0); pad(cfg.ring[0], 20); pad(cfg.ring[1], 40);
+    pad(12, 75); pad(12, 100);
+    assert(total == 0 && edges == 2 && last == CLICKWHEEL_MENU && !last_down);
+
+    total = edges = 0;
+    input_clickwheel_init(&w, &cfg, wheel, button, NULL);
+    pad(cfg.ring[0], 0); pad(cfg.ring[1], 20); pad(cfg.ring[2], 40);
+    assert(total > 0 && edges == 0);
+
+    cfg.function[cfg.ring[7]] = CLICKWHEEL_NONE;
+    cfg.keep_menu_on_adjacent_pads = false;
+    cfg.swipe_left_mask = cfg.swipe_right_mask = 0;
     cfg.centre = 0xFF;
     input_clickwheel_init(&w, &cfg, wheel, button, NULL);
     edges = 0; pad(3, 0); pad(12, 10); assert(edges == 0);
+
+    /* Pico uses the controller's status bits without sampling analog deltas. */
+    total = edges = 0;
+    cfg.tap_ms = cfg.hold_ms;
+    input_clickwheel_init(&w, &cfg, wheel, button, NULL);
+    input_clickwheel_feed(&w, NULL, (1u << cfg.ring[0]) | (1u << cfg.ring[7]), 0);
+    assert(w.angle_deg10 == 3375);
+    input_clickwheel_feed(&w, NULL, 1u << cfg.ring[0], 20);
+    input_clickwheel_feed(&w, NULL, (1u << cfg.ring[0]) | (1u << cfg.ring[4]), 40);
+    assert(w.angle_deg10 == 0 && edges == 0);
+    input_clickwheel_feed(&w, NULL, 1u << cfg.ring[1], 60);
+    assert(total > 0 && edges == 0);
+
+    total = edges = 0;
+    input_clickwheel_init(&w, &cfg, wheel, button, NULL);
+    input_clickwheel_feed(&w, NULL, 1u << cfg.ring[4], 0);
+    input_clickwheel_feed(&w, NULL, 0, 400);
+    input_clickwheel_feed(&w, NULL, 0, 425);
+    assert(total == 0 && edges == 2 && last == CLICKWHEEL_PLAY_PAUSE && !last_down);
     puts("clickwheel host tests passed (11-pad + reversed 8-pad)");
     return 0;
 }

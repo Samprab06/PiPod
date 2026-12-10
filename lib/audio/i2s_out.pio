@@ -1,0 +1,16 @@
+; Philips I2S: 32-bit slots, MSB first. WS changes one BCLK before MSB.
+; Side bit 0 = WSEL GP19; side bit 1 = BCK GP20. 128 SM cycles/frame.
+.program i2s_out
+.side_set 2
+.wrap_target
+    set x, 30          side 2
+left_bits:
+    out pins, 1        side 0
+    jmp x-- left_bits  side 2
+    out pins, 1        side 1
+    set x, 30          side 3
+right_bits:
+    out pins, 1        side 1
+    jmp x-- right_bits side 3
+    out pins, 1        side 0
+.wrap

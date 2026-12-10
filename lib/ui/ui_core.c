@@ -207,7 +207,21 @@ static void on_up(ui_button_t button, uint32_t now) {
 }
 
 static void on_long(ui_button_t button, uint32_t now) {
+#if UI_ENABLE_GAMES
+    if (s_stack[s_depth-1].kind == UI_SCR_BRICKBREAKER &&
+        (button == UI_BTN_NEXT || button == UI_BTN_PREV)) {
+        ui_brickbreaker_wheel(button == UI_BTN_NEXT ? 2 : -2);
+        s_btn[button].repeat_us = now + 200000;
+        return;
+    }
+#endif
     switch (button) {
+#if PIPOD_PICO_WHEEL_ONLY || PIPOD_WHEEL_BOTTOM_SELECT
+    case UI_BTN_WHEEL_BOTTOM:
+        if (s_stack[s_depth-1].kind == UI_SCR_NOW_PLAYING)
+            ui_shared_post_simple(UI_CMD_TOGGLE_PAUSE, 0);
+        break;
+#endif
     case UI_BTN_MENU:
         ui_nav_home();
         break;
@@ -226,11 +240,26 @@ static void on_long(ui_button_t button, uint32_t now) {
 
 static void on_click(ui_button_t button, uint32_t now) {
     ui_screen_t *top = &s_stack[s_depth - 1u];
+#if UI_ENABLE_GAMES
+    if (top->kind == UI_SCR_BRICKBREAKER) {
+        if (button == UI_BTN_MENU) ui_nav_back();
+        else if (button == UI_BTN_NEXT) ui_brickbreaker_wheel(2);
+        else if (button == UI_BTN_PREV) ui_brickbreaker_wheel(-2);
+        else if (button == UI_BTN_SELECT || button == UI_BTN_PLAY_PAUSE ||
+                 button == UI_BTN_WHEEL_CENTRE || button == UI_BTN_WHEEL_BOTTOM)
+            ui_brickbreaker_action();
+        return;
+    }
+#endif
     const bool now_playing = top->kind == UI_SCR_NOW_PLAYING;
     if (button == UI_BTN_WHEEL_CENTRE) {
         button = now_playing ? UI_BTN_PLAY_PAUSE : UI_BTN_SELECT;
     } else if (button == UI_BTN_WHEEL_BOTTOM) {
+#if PIPOD_PICO_WHEEL_ONLY || PIPOD_WHEEL_BOTTOM_SELECT
+        button = UI_BTN_SELECT;
+#else
         button = now_playing ? UI_BTN_SELECT : UI_BTN_PLAY_PAUSE;
+#endif
     }
     if (s_tr.active && (button == UI_BTN_SELECT || button == UI_BTN_MENU)) {
         return;
@@ -274,6 +303,11 @@ static void process_holds(uint32_t now) {
             }
         } else if (b == UI_BTN_NEXT || b == UI_BTN_PREV) {
             if ((int32_t)(now - st->repeat_us) >= 0) {
+#if UI_ENABLE_GAMES
+                if (s_stack[s_depth-1].kind == UI_SCR_BRICKBREAKER)
+                    ui_brickbreaker_wheel(b == UI_BTN_NEXT ? 2 : -2);
+                else
+#endif
                 seek_step((ui_button_t)b);
                 st->repeat_us += 200000u;
             }
@@ -309,9 +343,17 @@ static void on_wheel(int16_t delta, uint32_t captured_us, uint32_t frame_us) {
         break;
     case UI_SCR_MAIN:
     case UI_SCR_MUSIC:
+#if UI_ENABLE_GAMES
+    case UI_SCR_GAMES:
+#endif
     case UI_SCR_LIST:
         ui_menu_wheel(&s_np, top, (int)delta, step);
         break;
+#if UI_ENABLE_GAMES
+    case UI_SCR_BRICKBREAKER:
+        ui_brickbreaker_wheel(delta);
+        break;
+#endif
     default:
         break;
     }
@@ -427,6 +469,11 @@ static void step_animations(uint32_t now) {
     case UI_SCR_NOW_PLAYING:
         ui_nowplaying_step(&s_np, top, s_dt, now);
         break;
+#if UI_ENABLE_GAMES
+    case UI_SCR_BRICKBREAKER:
+        ui_brickbreaker_step(s_dt);
+        break;
+#endif
     default:
         ui_menu_step(&s_np, top, s_dt);
         break;
@@ -457,6 +504,11 @@ static void screen_draw(gfx_canvas_t *c, const ui_screen_t *s, int x_off) {
     case UI_SCR_NOW_PLAYING:
         ui_nowplaying_draw(c, &s_np, s, x_off);
         break;
+#if UI_ENABLE_GAMES
+    case UI_SCR_BRICKBREAKER:
+        ui_brickbreaker_draw(c, x_off);
+        break;
+#endif
     default:
         ui_menu_draw(c, &s_np, s, x_off);
         break;
@@ -548,6 +600,11 @@ static void invalidate_content_view(void) {
     case UI_SCR_NOW_PLAYING:
         ui_nowplaying_invalidate_view(&s_np, top);
         break;
+#if UI_ENABLE_GAMES
+    case UI_SCR_BRICKBREAKER:
+        ui_invalidate(content_rect());
+        break;
+#endif
     default:
         ui_menu_invalidate_view(&s_np, top);
         break;

@@ -35,7 +35,9 @@
 #include "hardware/gpio.h"
 #include "hardware/pwm.h"
 #include "hardware/regs/dreq.h"
+#if !PICO_RP2040
 #include "hardware/structs/xip_aux.h"
+#endif
 #include "hardware/structs/xip_ctrl.h"
 #include "pico/stdlib.h"
 
@@ -126,9 +128,11 @@ static ili9341_state_t s;
 
 /* Ping-pong ring for the flash stream path: each half is 1 KB (256 words =
  * 512 pixels), 4-byte aligned for 32-bit DMA. */
+#if !PICO_RP2040
 static uint32_t s_flash_ring[2][ILI9341_FLASH_HALF_WORDS];
 
 _Static_assert(sizeof(s_flash_ring[0]) == 1024u, "flash ring half must be 1 KB");
+#endif
 
 /* Pixel readback: the panel answers RAMRD with three bytes per pixel (18-bit
  * colour), so one 320-pixel row needs 960 bytes. Reading in 8-row strips keeps
@@ -219,6 +223,29 @@ static void panel_cmd(uint8_t cmd, const uint8_t *params, size_t len) {
     gpio_put(s.cfg.pin_cs, 1);
 }
 
+#if PIPOD_PICO_RECOVERY
+/* Use the same MSB-first 8-bit SPI path as the Pico wiring test. */
+static void write_pixels(const uint16_t *src, uint32_t count, bool increment_read) {
+    static uint8_t bytes[512];
+    const uint64_t started = time_us_64();
+    s.stats.transfers++;
+    s.stats.bytes_sent += (uint64_t)count * 2u;
+    while (count) {
+        uint32_t n = count < sizeof bytes / 2u ? count : sizeof bytes / 2u;
+        for (uint32_t i = 0; i < n; ++i) {
+            uint16_t pixel = increment_read ? src[i] : *src;
+            bytes[2u * i] = (uint8_t)(pixel >> 8);
+            bytes[2u * i + 1u] = (uint8_t)pixel;
+        }
+        spi_write_blocking(s.cfg.spi, bytes, n * 2u);
+        if (increment_read) src += n;
+        count -= n;
+    }
+    hw_wait_spi_idle();
+    gpio_put(s.cfg.pin_cs, 1);
+    s.stats.dma_busy_us += time_us_64() - started;
+}
+#else
 static void dma_start(const volatile void *src, uint32_t count, bool increment_read) {
     dma_channel_config cfg = dma_channel_get_default_config(s.dma_chan);
     channel_config_set_transfer_data_size(&cfg, DMA_SIZE_16);
@@ -241,6 +268,7 @@ static void begin_pixel_write(void) {
     gpio_put(s.cfg.pin_dc, 1);
     set_data_bits(16);
 }
+#endif
 
 /* ------------------------------------------------------------------------- */
 /* XIP stream path (flash -> RAM ring -> SPI)                                */
@@ -248,6 +276,7 @@ static void begin_pixel_write(void) {
 
 /* Halt any stream, discard the in-flight read and drain the 2-entry FIFO so a
  * new STREAM_ADDR/STREAM_CTR pair can be programmed safely. */
+#if !PICO_RP2040
 static void xip_stream_reset(void) {
     xip_ctrl_hw->stream_ctr = 0;
     while ((xip_ctrl_hw->stat & XIP_STAT_FIFO_EMPTY_BITS) == 0u) {
@@ -329,6 +358,8 @@ static void flash_send_pixels(const uint16_t *src, uint32_t pixels) {
         half ^= 1u;
     }
 }
+
+#endif
 
 /* Pad drive for the display control lines. MISO keeps the default settings
  * because the panel drives it. */
@@ -414,14 +445,17 @@ bool ili9341_init(const ili9341_config_t *cfg) {
 
     s.initialised = false;
 
+#if !PIPOD_PICO_RECOVERY
     if (!s.dma_claimed) {
         s.dma_chan = (uint)dma_claim_unused_channel(true);
         s.dma_claimed = true;
     }
+#endif
 
     /* Two more channels for the flash path. If the pool is exhausted the
      * driver still works: ili9341_blit_flash_async() falls back to the plain
      * DMA path. */
+#if !PICO_RP2040
     if (!s.flash_claimed) {
         const int stream = dma_claim_unused_channel(false);
         const int spi = dma_claim_unused_channel(false);
@@ -438,6 +472,7 @@ bool ili9341_init(const ili9341_config_t *cfg) {
             }
         }
     }
+#endif
     flashstream_init();
 
     /* Control pins first: CS high, DC high, reset released. Latch the output
@@ -581,12 +616,15 @@ void ili9341_set_window(uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
     uint8_t col[4] = {high_byte(x), low_byte(x), high_byte(x1), low_byte(x1)};
     uint8_t row[4] = {high_byte(y), low_byte(y), high_byte(y1), low_byte(y1)};
 
+#if PIPOD_PICO_RECOVERY
+    panel_cmd(ILI9341_CMD_CASET, col, sizeof col);
+    panel_cmd(ILI9341_CMD_PASET, row, sizeof row);
+#else
     write_cmd_byte(ILI9341_CMD_CASET);
     spi_write_blocking(s.cfg.spi, col, sizeof col);
-
     write_cmd_byte(ILI9341_CMD_PASET);
     spi_write_blocking(s.cfg.spi, row, sizeof row);
-
+#endif
     write_cmd_byte(ILI9341_CMD_RAMWR);
 }
 
@@ -601,12 +639,26 @@ void ili9341_blit_async(uint16_t x, uint16_t y, uint16_t w, uint16_t h, const ui
     }
 
     ili9341_set_window(x, y, w, h);
+#if PIPOD_PICO_RECOVERY
+    write_pixels(px, count, true);
+#else
     begin_pixel_write();
     dma_start(px, count, true);
+#endif
 }
 
 bool ili9341_blit_flash_async(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                               const uint16_t *px) {
+#if PIPOD_PICO_RECOVERY
+    /* Use the composited RGB565 strips for flash-backed assets as well. */
+    (void)x; (void)y; (void)w; (void)h; (void)px;
+    return false;
+#elif PICO_RP2040
+    /* RP2040 DMA can read ordinary memory-mapped XIP data directly. */
+    if (!s.initialised || px == NULL || !w || !h) return false;
+    ili9341_blit_async(x, y, w, h, px);
+    return true;
+#else
     if (!s.initialised || px == NULL || w == 0u || h == 0u) {
         return false;
     }
@@ -667,6 +719,7 @@ bool ili9341_blit_flash_async(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
     ili9341_wait_idle();
     flashstream_release(FLASHSTREAM_OWNER_DISPLAY);
     return true;
+#endif
 }
 
 void ili9341_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color) {    if (!s.initialised || w == 0u || h == 0u) {
@@ -685,8 +738,12 @@ void ili9341_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t 
     /* The DMA engine keeps reading this value until the transfer completes. */
     s.fill_color = color;
 
+#if PIPOD_PICO_RECOVERY
+    write_pixels(&s.fill_color, count, false);
+#else
     begin_pixel_write();
     dma_start(&s.fill_color, count, false);
+#endif
 }
 
 void ili9341_wait_idle(void) {

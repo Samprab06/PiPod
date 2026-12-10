@@ -30,12 +30,21 @@
 extern "C" {
 #endif
 
+#if PIPOD_PICO_SD_ONLY
+#define MEDIA_FLASH_SIZE   0x00200000u
+#define MEDIA_PACK_OFFSET  0x00100000u
+#define MEDIA_PACK_MAX     0u
+#define MEDIA_CACHE_OFFSET 0x00100000u
+#define MEDIA_CACHE_SIZE   0x00100000u
+#define MEDIA_FIRMWARE_MAX 0x00100000u
+#else
 #define MEDIA_FLASH_SIZE   0x01000000u /**< 16 MB QSPI flash. */
 #define MEDIA_PACK_OFFSET  0x00100000u /**< Media pack start (1 MB). */
 #define MEDIA_PACK_MAX     0x00E00000u /**< Media pack capacity (14 MB). */
 #define MEDIA_CACHE_OFFSET 0x00F00000u /**< Scan cache start (15 MB). */
 #define MEDIA_CACHE_SIZE   0x00100000u /**< Scan cache size (1 MB). */
 #define MEDIA_FIRMWARE_MAX 0x00100000u /**< Firmware must fit in 1 MB. */
+#endif
 
 /** XIP address of flash offset 0 on the RP2350. */
 #define MEDIA_XIP_BASE     0x10000000u
