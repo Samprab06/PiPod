@@ -139,6 +139,9 @@ typedef struct {
 
 /** @brief Library provider registered with ui_init(), or NULL before init. */
 const ui_library_t *ui_library(void);
+#if UI_ENABLE_DOOM
+bool ui_doom_available(void);
+#endif
 
 /** @brief ui_config_t.long_press_ms resolved to its default (ms). */
 uint16_t ui_long_press_ms(void);

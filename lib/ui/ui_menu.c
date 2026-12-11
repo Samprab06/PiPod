@@ -101,7 +101,11 @@ static uint32_t menu_row_count(const ui_np_t *np, const ui_screen_t *s) {
 #if UI_ENABLE_GAMES
         return np->has_track ? 4u : 3u;
     case UI_SCR_GAMES:
+#if UI_ENABLE_DOOM
+        return 2;
+#else
         return 1;
+#endif
 #else
         return np->has_track ? 3u : 2u;
 #endif
@@ -145,6 +149,14 @@ static void menu_row_view(const ui_np_t *np, const ui_screen_t *s, uint32_t idx,
         break;
 #if UI_ENABLE_GAMES
     case UI_SCR_GAMES:
+#if UI_ENABLE_DOOM
+        if (idx == 1u) {
+            out->title = "DOOM";
+            if (ui_doom_available()) out->flags = UI_ROW_CHEVRON;
+            else out->subtitle = "Game data missing";
+            break;
+        }
+#endif
         out->title = "Brick Breaker";
         out->flags = UI_ROW_CHEVRON;
         break;
@@ -335,6 +347,12 @@ void ui_menu_activate(const ui_np_t *np, ui_screen_t *s) {
         break;
 #if UI_ENABLE_GAMES
     case UI_SCR_GAMES:
+#if UI_ENABLE_DOOM
+        if (idx == 1u) {
+            if (ui_doom_available()) ui_shared_post_simple(UI_CMD_LAUNCH_DOOM, 0);
+            break;
+        }
+#endif
         ui_brickbreaker_reset();
         (void)ui_nav_push(UI_SCR_BRICKBREAKER);
         break;

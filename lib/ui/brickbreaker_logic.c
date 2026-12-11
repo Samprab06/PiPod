@@ -22,7 +22,7 @@ void brickbreaker_reset(brickbreaker_t *g) {
 
 void brickbreaker_move(brickbreaker_t *g, int ticks) {
     if (g->paused) return;
-    g->paddle += ticks * 12.0f;
+    g->paddle += ticks * 16.0f;
     if (g->paddle < 30) g->paddle = 30;
     if (g->paddle > 290) g->paddle = 290;
     if (!g->playing) g->x = g->paddle;

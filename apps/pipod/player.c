@@ -8,6 +8,9 @@
 #include "tlv320dac3100.h"
 #include "audio_output.h"
 #include "pico/time.h"
+#if PIPOD_PROTON_DOOM
+#include "proton_doom.h"
+#endif
 #include <stdio.h>
 #include <string.h>
 #define QUEUE_MAX 512
@@ -189,6 +192,14 @@ static void command(const ui_command_t *cmd) {
     case UI_CMD_SHUFFLE_ALL:
         build_queue(UI_LIST_SONGS, UI_ID_ALL, 0, 0);
         shuffle_range(queue, queue_len); attempts = 0; play_index(0, NULL); break;
+#if PIPOD_PROTON_DOOM
+    case UI_CMD_LAUNCH_DOOM:
+        if (proton_doom_available()) {
+            stop_playback();
+            proton_doom_launch();
+        }
+        break;
+#endif
     default: break;
     }
 }

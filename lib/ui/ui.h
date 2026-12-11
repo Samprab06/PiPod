@@ -138,6 +138,7 @@ typedef enum {
     UI_CMD_SET_SHUFFLE,     /**< value = 0/1 */
     UI_CMD_SET_REPEAT,      /**< value = 0/1 */
     UI_CMD_SHUFFLE_ALL,     /**< "Shuffle Songs" menu item */
+    UI_CMD_LAUNCH_DOOM,
 } ui_cmd_type_t;
 
 /** Library list kinds (also used by ui_library_t). */
@@ -209,6 +210,7 @@ typedef struct {
     uint8_t  target_fps;          /**< 0 = default 30 */
     uint8_t  initial_volume;      /**< 0..100 */
     uint16_t long_press_ms;       /**< 0 = default 600 */
+    bool doom_available;          /**< DOOM image and resources are installed */
 } ui_config_t;
 
 /** Initialise UI state and the renderer and draw the main menu. The display

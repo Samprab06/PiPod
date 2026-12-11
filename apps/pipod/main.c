@@ -52,6 +52,9 @@
 #include "input_mpr121.h"
 #include "input_clickwheel.h"
 #include "player.h"
+#if PIPOD_PROTON_DOOM
+#include "proton_doom.h"
+#endif
 
 #if PIPOD_DISPLAY_ST7796
 #define UI_TARGET_FPS   60u
@@ -317,6 +320,9 @@ static void ui_core_entry(void) {
         .target_fps = UI_TARGET_FPS,
         .initial_volume = PLAYER_INITIAL_VOLUME,
         .long_press_ms = 600,
+#if PIPOD_PROTON_DOOM
+        .doom_available = proton_doom_available(),
+#endif
     };
     ui_init(&cfg);
     s_ui_ready = true;
@@ -499,7 +505,7 @@ static void init_media_library(void) {
                PIPOD_PIN_SD_MISO, PIPOD_PIN_SD_CS, PIPOD_PIN_SD_SCK, PIPOD_PIN_SD_MOSI);
     }
 
-#if !PIPOD_PICO_SD_ONLY
+#if !PIPOD_PICO_SD_ONLY && !PIPOD_PROTON_DOOM
     const absolute_time_t t0 = get_absolute_time();
     const bool scanned = media_library_scan(&g_media_lib, scan_report);
     const uint32_t scan_ms =
@@ -599,6 +605,9 @@ static void show_boot(const char *status) {
 }
 
 int main(void) {
+#if PIPOD_PROTON_DOOM
+    const uint32_t doom_last_stage = proton_doom_last_stage();
+#endif
 #if PIPOD_PICO_CLOCK_TEST
     clock_test_init();
 #elif PIPOD_PROTON_NO_DAC && PIPOD_PROTON_USB_DIAGNOSTICS
@@ -610,6 +619,9 @@ int main(void) {
 #endif
     stdio_init_all();
     sleep_ms(100);
+#if PIPOD_PROTON_DOOM
+    if (doom_last_stage) printf("[DOOM] last stage %lu\n", (unsigned long)doom_last_stage);
+#endif
 
     print_banner();
 
@@ -784,6 +796,11 @@ int main(void) {
 #endif
         if (diagnostic_key == 'p') player_test_first_track();
         if (diagnostic_key == 'v') player_print_status();
+#if PIPOD_PROTON_DOOM
+        if (diagnostic_key == 'g' && proton_doom_available()) proton_doom_launch();
+        if (diagnostic_key == 'l') printf("[DOOM] available %u; last stage %lu\n",
+            (unsigned)proton_doom_available(), (unsigned long)doom_last_stage);
+#endif
 #if PIPOD_PROTON_NO_DAC
         if (diagnostic_key == 'o') proton_spi_test_toggle();
         if (diagnostic_key == 'h') {

@@ -45,7 +45,14 @@ static struct {
     uint8_t fps;
     uint16_t long_press_ms;
     bool ready;
+#if UI_ENABLE_DOOM
+    bool doom_available;
+#endif
 } s_cfg;
+
+#if UI_ENABLE_DOOM
+bool ui_doom_available(void) { return s_cfg.doom_available; }
+#endif
 
 static ui_screen_t s_stack[UI_MAX_DEPTH];
 static uint8_t s_depth;
@@ -206,13 +213,25 @@ static void on_up(ui_button_t button, uint32_t now) {
     st->long_fired = false;
 }
 
+#if UI_ENABLE_GAMES
+static bool brickbreaker_action_button(ui_button_t button) {
+    return button == UI_BTN_SELECT || button == UI_BTN_PLAY_PAUSE ||
+           button == UI_BTN_WHEEL_CENTRE || button == UI_BTN_WHEEL_BOTTOM;
+}
+#endif
+
 static void on_long(ui_button_t button, uint32_t now) {
 #if UI_ENABLE_GAMES
-    if (s_stack[s_depth-1].kind == UI_SCR_BRICKBREAKER &&
-        (button == UI_BTN_NEXT || button == UI_BTN_PREV)) {
-        ui_brickbreaker_wheel(button == UI_BTN_NEXT ? 2 : -2);
-        s_btn[button].repeat_us = now + 200000;
-        return;
+    if (s_stack[s_depth-1].kind == UI_SCR_BRICKBREAKER) {
+        if (button == UI_BTN_NEXT || button == UI_BTN_PREV) {
+            ui_brickbreaker_wheel(button == UI_BTN_NEXT ? 2 : -2);
+            s_btn[button].repeat_us = now + 200000;
+            return;
+        }
+        if (brickbreaker_action_button(button)) {
+            ui_brickbreaker_action(true);
+            return;
+        }
     }
 #endif
     switch (button) {
@@ -245,9 +264,7 @@ static void on_click(ui_button_t button, uint32_t now) {
         if (button == UI_BTN_MENU) ui_nav_back();
         else if (button == UI_BTN_NEXT) ui_brickbreaker_wheel(2);
         else if (button == UI_BTN_PREV) ui_brickbreaker_wheel(-2);
-        else if (button == UI_BTN_SELECT || button == UI_BTN_PLAY_PAUSE ||
-                 button == UI_BTN_WHEEL_CENTRE || button == UI_BTN_WHEEL_BOTTOM)
-            ui_brickbreaker_action();
+        else if (brickbreaker_action_button(button)) ui_brickbreaker_action(false);
         return;
     }
 #endif
@@ -720,6 +737,9 @@ void ui_init(const ui_config_t *cfg) {
     uint8_t volume = 50u;
     if (cfg != NULL) {
         s_cfg.lib = cfg->library;
+#if UI_ENABLE_DOOM
+        s_cfg.doom_available = cfg->doom_available;
+#endif
         if (cfg->target_fps != 0u) {
             s_cfg.fps = cfg->target_fps;
         }

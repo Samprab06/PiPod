@@ -22,7 +22,7 @@ int main(void) {
     assert(g.paused && g.y == y && g.paddle == paddle);
     brickbreaker_action(&g);
     brickbreaker_move(&g, -2);
-    assert(!g.paused && g.paddle == paddle - 24);
+    assert(!g.paused && g.paddle == paddle - 32);
     g.x=4; g.vx=-100; g.y=150;
     brickbreaker_step(&g, 0.01f);
     assert(g.x >= 5 && g.vx > 0);

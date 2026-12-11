@@ -7,7 +7,11 @@
 static brickbreaker_t game;
 void ui_brickbreaker_reset(void) { brickbreaker_reset(&game); }
 void ui_brickbreaker_wheel(int ticks) { brickbreaker_move(&game, ticks); ui_invalidate_view_all(); }
-void ui_brickbreaker_action(void) { brickbreaker_action(&game); ui_invalidate_view_all(); }
+void ui_brickbreaker_action(bool held) {
+    if (held != game.playing) return;
+    brickbreaker_action(&game);
+    ui_invalidate_view_all();
+}
 void ui_brickbreaker_step(float seconds) {
     bool was_playing = game.playing && !game.paused;
     brickbreaker_step(&game, seconds);
@@ -30,7 +34,7 @@ void ui_brickbreaker_draw(gfx_canvas_t *c, int x) {
     const char *message = NULL;
     if (!game.lives) message = "Game over - tap bottom to restart";
     else if (!game.remaining) message = "Cleared! Tap bottom to restart";
-    else if (game.paused) message = "Paused - tap bottom to resume";
+    else if (game.paused) message = "Paused - hold bottom to resume";
     else if (!game.playing) message = "Turn wheel; tap bottom to launch";
     if (message) {
         int w=gfx_text_width(&font_inter_14,message);
